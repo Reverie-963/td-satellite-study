@@ -39,19 +39,19 @@ def load_split(archive, split):
     return torch.from_numpy(np.stack(images))[:, None], truths
 
 
-def make_targets(truths):
-    occupied = torch.zeros(len(truths), GRID, GRID, dtype=torch.bool)
-    target = torch.zeros(len(truths), 4, GRID, GRID)
+def make_targets(truths, grid=GRID):
+    occupied = torch.zeros(len(truths), grid, grid, dtype=torch.bool)
+    target = torch.zeros(len(truths), 4, grid, grid)
     for frame_id, boxes in truths.items():
         i = int(frame_id)
         for x, y, w, h in boxes:
-            gx, gy = min(int(x * GRID), GRID - 1), min(int(y * GRID), GRID - 1)
+            gx, gy = min(int(x * grid), grid - 1), min(int(y * grid), grid - 1)
             if occupied[i, gy, gx]:
                 raise ValueError("two centers share a cell; increase the grid resolution")
             occupied[i, gy, gx] = True
             target[i, :, gy, gx] = torch.tensor([
-                x * GRID - gx - .5, y * GRID - gy - .5,
-                math.log(w * GRID), math.log(h * GRID),
+                x * grid - gx - .5, y * grid - gy - .5,
+                math.log(w * grid), math.log(h * grid),
             ])
     return occupied, target
 
@@ -119,6 +119,7 @@ def predict(model, images, batch, device):
     with torch.inference_mode():
         for start in range(0, len(images), batch):
             output = model(images[start:start + batch].to(device)).cpu()
+            grid = output.shape[-1]
             scores = output[:, 0:1].sigmoid()
             peaks = scores.eq(F.max_pool2d(scores, 3, stride=1, padding=1))
             for i in range(len(output)):
@@ -127,10 +128,10 @@ def predict(model, images, batch, device):
                 detections = []
                 for gy, gx in cells[:TOP_K]:
                     dx, dy, lw, lh = output[i, 1:, gy, gx].tolist()
-                    x = min(1., max(0., (gx + .5 + dx) / GRID))
-                    y = min(1., max(0., (gy + .5 + dy) / GRID))
-                    w = min(1., math.exp(min(4., lw)) / GRID)
-                    h = min(1., math.exp(min(4., lh)) / GRID)
+                    x = min(1., max(0., (gx + .5 + dx) / grid))
+                    y = min(1., max(0., (gy + .5 + dy) / grid))
+                    w = min(1., math.exp(min(4., lw)) / grid)
+                    h = min(1., math.exp(min(4., lh)) / grid)
                     detections.append((float(scores[i, 0, gy, gx]), x, y, w, h))
                 predictions[str(start + i)] = detections
     return predictions

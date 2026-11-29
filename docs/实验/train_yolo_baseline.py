@@ -31,17 +31,19 @@ def conv(cin, cout, k=3):
 
 
 class TinyYOLO(nn.Module):
-    def __init__(self):
+    def __init__(self, width_factor=1):
         super().__init__()
         pool = nn.MaxPool2d(2, 2)
-        self.stem = nn.Sequential(conv(1, 8), pool, conv(8, 16), pool,
-                                  conv(16, 32), pool, conv(32, 64), pool, conv(64, 128))
-        self.deep = nn.Sequential(pool, conv(128, 256),
+        def scaled(i, o, k=3):
+            return conv(i * width_factor if i > 1 else i, o * width_factor, k)
+        self.stem = nn.Sequential(scaled(1, 8), pool, scaled(8, 16), pool,
+                                  scaled(16, 32), pool, scaled(32, 64), pool, scaled(64, 128))
+        self.deep = nn.Sequential(pool, scaled(128, 256),
                                   nn.ZeroPad2d((0, 1, 0, 1)), nn.MaxPool2d(2, 1),
-                                  conv(256, 512), conv(512, 128, 1))
-        self.coarse = nn.Sequential(conv(128, 256), nn.Conv2d(256, 18, 1))
-        self.lateral = conv(128, 64, 1)
-        self.fine = nn.Sequential(conv(128 + 64, 128), nn.Conv2d(128, 18, 1))
+                                  scaled(256, 512), scaled(512, 128, 1))
+        self.coarse = nn.Sequential(scaled(128, 256), nn.Conv2d(256 * width_factor, 18, 1))
+        self.lateral = scaled(128, 64, 1)
+        self.fine = nn.Sequential(scaled(128 + 64, 128), nn.Conv2d(128 * width_factor, 18, 1))
         for head in (self.coarse, self.fine):
             with torch.no_grad():
                 head[-1].bias.reshape(3, 6)[:, 4].fill_(-4.)
@@ -51,16 +53,16 @@ class TinyYOLO(nn.Module):
         deep = self.deep(fine)
         fused = torch.cat([F.interpolate(self.lateral(deep), scale_factor=2, mode="nearest"), fine], dim=1)
         outputs = (self.fine(fused), self.coarse(deep))
-        return tuple(o.reshape(len(o), 3, 6, g, g).permute(0, 1, 3, 4, 2)
-                     for o, g in zip(outputs, GRIDS))
+        return tuple(o.reshape(len(o), 3, 6, *o.shape[-2:]).permute(0, 1, 3, 4, 2)
+                     for o in outputs)
 
 
 def anchor_sizes(head):
     return torch.tensor(ANCHORS[3 * head:3 * head + 3], dtype=torch.float32) / 416.
 
 
-def make_targets(truths):
-    dense = [torch.zeros(len(truths), 3, grid, grid, 5) for grid in GRIDS]
+def make_targets(truths, grids=GRIDS):
+    dense = [torch.zeros(len(truths), 3, grid, grid, 5) for grid in grids]
     padded = torch.zeros(len(truths), max(map(len, truths.values())), 4)
     all_sizes = torch.cat([anchor_sizes(0), anchor_sizes(1)])
     for frame, boxes in truths.items():
@@ -71,7 +73,7 @@ def make_targets(truths):
             shape_iou = overlap / (w * h + all_sizes.prod(-1) - overlap)
             anchor = int(shape_iou.argmax())
             head, a = divmod(anchor, 3)
-            grid = GRIDS[head]
+            grid = grids[head]
             gx, gy = min(int(x * grid), grid - 1), min(int(y * grid), grid - 1)
             target = dense[head][int(frame), a, gy, gx]
             if target[4].item():
@@ -83,7 +85,7 @@ def make_targets(truths):
 
 
 def decode_boxes(raw, head):
-    grid = GRIDS[head]
+    grid = raw.shape[2]
     gy, gx = torch.meshgrid(torch.arange(grid, device=raw.device),
                             torch.arange(grid, device=raw.device), indexing="ij")
     centers = (raw[..., :2].sigmoid() + torch.stack([gx, gy], dim=-1)) / grid

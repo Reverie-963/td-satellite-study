@@ -77,12 +77,12 @@ class PairedCorners(nn.Module):
         return torch.stack((self.top_left(features), self.bottom_right(features)), dim=1)
 
 
-def targets(truths, corners):
+def targets(truths, corners, grid=GRID):
     n = len(truths)
     k = 2 if corners else 1
     max_objects = max(1, max(map(len, truths.values())))
-    heat = torch.zeros(n, k, GRID, GRID)
-    offsets = torch.zeros(n, k, 2, GRID, GRID)
+    heat = torch.zeros(n, k, grid, grid)
+    offsets = torch.zeros(n, k, 2, grid, grid)
     ids = torch.zeros(n, k, max_objects, dtype=torch.long)
     mask = torch.zeros(n, max_objects, dtype=torch.bool)
     axis = torch.arange(-2, 3).float()
@@ -93,17 +93,17 @@ def targets(truths, corners):
             points = [(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)] if corners else [(x, y)]
             mask[index, obj] = True
             for j, (px, py) in enumerate(points):
-                gx = min(GRID - 1, max(0, int(px * GRID)))
-                gy = min(GRID - 1, max(0, int(py * GRID)))
+                gx = min(grid - 1, max(0, int(px * grid)))
+                gy = min(grid - 1, max(0, int(py * grid)))
                 field = heat[index, j]
                 if field[gy, gx] == 1:
                     raise ValueError("Two targets share the same keypoint bin")
-                y0, y1 = max(0, gy-2), min(GRID, gy+3)
-                x0, x1 = max(0, gx-2), min(GRID, gx+3)
+                y0, y1 = max(0, gy-2), min(grid, gy+3)
+                x0, x1 = max(0, gx-2), min(grid, gx+3)
                 patch = gaussian[y0-gy+2:y1-gy+2, x0-gx+2:x1-gx+2]
                 field[y0:y1, x0:x1] = torch.maximum(field[y0:y1, x0:x1], patch)
-                offsets[index, j, :, gy, gx] = torch.tensor([px * GRID - gx, py * GRID - gy])
-                ids[index, j, obj] = gy * GRID + gx
+                offsets[index, j, :, gy, gx] = torch.tensor([px * grid - gx, py * grid - gy])
+                ids[index, j, obj] = gy * grid + gx
     return heat, offsets, ids, mask
 
 
@@ -129,13 +129,14 @@ def loss_fn(pred, heat, offsets, ids, valid):
 
 
 def peaks(head, limit):
+    grid = head.shape[-1]
     scores = head[0].sigmoid()
     keep = scores.eq(F.max_pool2d(scores[None, None], 3, stride=1, padding=1)[0, 0])
     flat = keep.flatten().nonzero().flatten()
     selected = flat[torch.argsort(scores.flatten()[flat], descending=True, stable=True)[:limit]]
-    y, x = selected // GRID, selected % GRID
-    px = (x + head[1, y, x]) / GRID
-    py = (y + head[2, y, x]) / GRID
+    y, x = selected // grid, selected % grid
+    px = (x + head[1, y, x]) / grid
+    py = (y + head[2, y, x]) / grid
     tag = head[3, y, x] if len(head) == 4 else torch.zeros_like(px)
     return torch.stack((scores[y, x], px, py, tag), dim=-1)
 
@@ -173,7 +174,8 @@ def predict(model, images, batch):
     model.eval()
     predictions = {}
     for start in range(0, len(images), batch):
-        for i, heads in enumerate(model(images[start:start+batch])):
+        device = next(model.parameters()).device
+        for i, heads in enumerate(model(images[start:start+batch].to(device)).cpu()):
             if len(heads) == 2:
                 rows = corner_boxes(peaks(heads[0], CORNER_PEAKS), peaks(heads[1], CORNER_PEAKS))
             else:

@@ -32,14 +32,14 @@ def position_encoding(grid, width):
 
 class CompactDETR(nn.Module):
     """10 x 10 image tokens and 12 learned object queries; no NMS."""
-    def __init__(self):
+    def __init__(self, image_size=SIZE):
         super().__init__()
         width = 48
         self.backbone = nn.Sequential(
             block(1, 12, kernel=5, stride=2), block(12, 20, stride=2),
             block(20, 32, stride=2), block(32, width, stride=2), block(width, width),
         )
-        self.register_buffer("positions", position_encoding(SIZE // 16, width))
+        self.register_buffer("positions", position_encoding(image_size // 16, width))
         self.queries = nn.Embedding(TOP_K, width)
         self.encoder = nn.TransformerEncoderLayer(
             width, nhead=4, dim_feedforward=96, dropout=0.1, batch_first=True,

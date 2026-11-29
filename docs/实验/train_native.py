@@ -1,0 +1,216 @@
+"""Train one course detector with native 640px IR, checkpoint and validate each epoch."""
+import argparse
+import fcntl
+import io
+import json
+import math
+import os
+import time
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+from PIL import Image
+import torch
+from torchvision import models, ops
+
+import compare_keypoints as keypoints
+import compare_sparse_rcnn as sparse
+import train_box_baseline as cnn
+import train_detr_baseline as detr
+import train_yolo_baseline as yolo
+from detection_metrics import evaluate_detections
+
+TV = {
+    "fcos": models.detection.fcos_resnet50_fpn,
+    "retina": models.detection.retinanet_resnet50_fpn_v2,
+    "faster": models.detection.fasterrcnn_resnet50_fpn_v2,
+    "ssd": models.detection.ssdlite320_mobilenet_v3_large,
+}
+MODELS = ("fcos", "yolo", "cnn", "retina", "unet", "corner", "faster", "ssd", "detr", "sparse")
+SIZE = 640
+SEED = 20261129
+
+
+def load(archive, split):
+    expected = {"train": (863, 919), "val": (99, 105)}[split]
+    prefix = f"datasets/single_frame/ir/{split}/images/"
+    names = sorted(n for n in archive.namelist() if n.startswith(prefix) and n.endswith(".png"))
+    images = torch.empty((len(names), 1, SIZE, SIZE), dtype=torch.uint8)
+    labels = {}
+    for i, name in enumerate(names):
+        with Image.open(io.BytesIO(archive.read(name))) as im:
+            if im.mode != "L" or im.size != (SIZE, SIZE):
+                raise ValueError(f"Unexpected native image format for {name}")
+            images[i, 0].copy_(torch.from_numpy(np.array(im)))
+        label = name.replace("/images/", "/labels/TD_bbox/yolo/")[:-4] + ".txt"
+        labels[str(i)] = [list(map(float, row.split()[1:5]))
+                          for row in archive.read(label).decode().splitlines() if row.strip()]
+    if (len(images), sum(map(len, labels.values()))) != expected:
+        raise ValueError(f"Unexpected course split: {split}")
+    return images, labels
+
+
+def build(name):
+    if name in TV:
+        options = dict(weights=None, weights_backbone=None, num_classes=1 if name in ("fcos", "retina") else 2)
+        if name == "ssd":
+            model = TV[name](**options, detections_per_img=12, score_thresh=0.)
+            model.transform.fixed_size = (SIZE, SIZE)
+        else:
+            if name == "faster":
+                options.update(box_detections_per_img=12, box_score_thresh=0.)
+            else:
+                options.update(detections_per_img=12, score_thresh=0.)
+            model = TV[name](**options, min_size=SIZE, max_size=SIZE)
+        return model
+    constructors = {"cnn": cnn.BoxNet, "yolo": lambda: yolo.TinyYOLO(width_factor=2),
+                    "detr": lambda: detr.CompactDETR(image_size=SIZE),
+                    "sparse": sparse.CompactSparseRCNN, "unet": keypoints.CenterUNet,
+                    "corner": keypoints.PairedCorners}
+    return constructors[name]()
+
+
+def rgb(images):
+    return list(images.float().div(255.).expand(-1, 3, -1, -1).unbind())
+
+
+def loss_for(name, model, images, labels):
+    device = images.device
+    indexed = {str(i): row for i, row in enumerate(labels)}
+    if name in TV:
+        targets = []
+        for row in labels:
+            b = torch.tensor(row, dtype=torch.float32, device=device).reshape(-1, 4)
+            targets.append({"boxes": ops.box_convert(b, "cxcywh", "xyxy") * SIZE,
+                            "labels": torch.full((len(b),), int(name not in ("fcos", "retina")), device=device, dtype=torch.long)})
+        return sum(model(rgb(images), targets).values())
+    out = model(images)
+    if name == "cnn":
+        return cnn.training_loss(out, *(t.to(device) for t in cnn.make_targets(indexed, grid=SIZE//8)))
+    if name == "yolo":
+        heads, boxes = yolo.make_targets(indexed, grids=(SIZE//16, SIZE//32))
+        return yolo.loss_fn(out, [t.to(device) for t in heads], boxes.to(device))
+    if name in ("unet", "corner"):
+        targets = keypoints.targets(indexed, name == "corner", grid=SIZE//4)
+        return keypoints.loss_fn(out, *(v.to(device) for v in targets))
+    targets = [torch.tensor(row, dtype=torch.float32, device=device).reshape(-1, 4) for row in labels]
+    stages = [out] if name == "detr" else out
+    return sum(detr.set_loss(logits, boxes, targets) for logits, boxes in stages) / len(stages)
+
+
+@torch.no_grad()
+def predict(name, model, images, device):
+    if name in ("corner", "unet"):
+        return keypoints.predict(model, images, 2)
+    if name not in TV:
+        return {"cnn": cnn, "detr": detr, "sparse": sparse, "yolo": yolo}[name].predict(model, images, 2, device)
+    model.eval()
+    preds = {}
+    for start in range(0, len(images), 2):
+        detections = model(rgb(images[start:start+2].to(device)))
+        for i, result in enumerate(detections):
+            coords = ops.box_convert(result["boxes"].cpu() / SIZE, "xyxy", "cxcywh")
+            valid = (coords[:, 2:] > 0).all(dim=1)
+            scores = result["scores"].cpu()[:, None]
+            preds[str(start+i)] = torch.cat((scores, coords), dim=1)[valid][:12].tolist()
+    return preds
+
+
+def save_atomic(path, value):
+    tmp = path.with_suffix(".tmp")
+    if path.suffix == ".pt":
+        torch.save(value, tmp)
+    else:
+        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+    tmp.replace(path)
+
+
+def run(args, folder):
+    device = args.device
+    if not (torch.backends.mps.is_available() if device == "mps" else torch.cuda.is_available()):
+        raise RuntimeError(f"GPU unavailable: {device}. Run in your GPU-enabled local terminal.")
+    protocol = dict(model=args.model, input=SIZE, device=device, seed=SEED,
+                    effective_batch=24, microbatch=2, epochs=args.epochs, patience=12,
+                    weights="random initialization", torch=str(torch.__version__))
+    done = folder/"completed.json"
+    if done.exists():
+        if json.loads(done.read_text())["protocol"] != protocol:
+            raise ValueError("Output contains a different protocol.")
+        print("Already complete", folder, flush=True)
+        return
+    torch.manual_seed(SEED)
+    with ZipFile(args.archive) as archive:
+        train, labels = load(archive, "train")
+        val, truth = load(archive, "val")
+    model = build(args.model).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=.0002, weight_decay=.0001)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=.5, patience=4)
+    state = folder/"latest.pt"
+    history, best, best_epochs = [], {"center": -1., "box": -1.}, {"center": 0, "box": 0}
+    if state.exists():
+        checkpoint = torch.load(state, map_location="cpu", weights_only=True)
+        if checkpoint["protocol"] != protocol:
+            raise ValueError("Checkpoint configuration differs.")
+        model.load_state_dict(checkpoint["weights"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        scheduler.load_state_dict(checkpoint["scheduler"])
+        history, best, best_epochs = (checkpoint[k] for k in ("history","best","best_epochs"))
+        del checkpoint
+    print(f"{args.model}: native 640, {len(train)} train, {len(val)} val, starting after epoch {len(history)}", flush=True)
+    while len(history) < args.epochs:
+        if len(history) >= 24 and len(history) - max(best_epochs.values()) >= 12:
+            break
+        epoch = len(history) + 1
+        torch.manual_seed(SEED + epoch)
+        order = torch.randperm(len(train), generator=torch.Generator().manual_seed(SEED+epoch))
+        started = time.monotonic()
+        total = 0.
+        model.train()
+        for group_no, group in enumerate(order.split(24), 1):
+            optimizer.zero_grad(set_to_none=True)
+            # Distribute the final odd group without a singleton BatchNorm batch.
+            for ids in torch.tensor_split(group, max(1, len(group)//2)):
+                loss = loss_for(args.model, model, train[ids].to(device), [labels[str(i)] for i in ids.tolist()])
+                (loss * (len(ids)/len(group))).backward()
+                scalar = loss.detach().item()
+                if not math.isfinite(scalar):
+                    raise ArithmeticError("Nonfinite training loss")
+                total += scalar * len(ids)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 5., error_if_nonfinite=True)
+            optimizer.step()
+            if group_no % 10 == 0:
+                print(f"{args.model} epoch {epoch} step {group_no}/36", flush=True)
+        predictions = predict(args.model, model, val, device)
+        metrics = evaluate_detections(truth, predictions)
+        values = {"center": metrics["center_ap_3deg"], "box": metrics["box_ap"]["0.5"]}
+        for task, score in values.items():
+            if score > best[task]:
+                best[task], best_epochs[task] = score, epoch
+                save_atomic(folder/f"best-{task}.pt", {"epoch": epoch, "protocol": protocol, "weights": model.state_dict()})
+                save_atomic(folder/f"best-{task}-predictions.json", predictions)
+        scheduler.step(sum(values.values())/2)
+        history.append(dict(epoch=epoch, train_loss=total/len(train), metrics=metrics,
+                            seconds=time.monotonic()-started))
+        save_atomic(state, dict(protocol=protocol, weights=model.state_dict(), optimizer=optimizer.state_dict(),
+                                scheduler=scheduler.state_dict(), history=history, best=best, best_epochs=best_epochs))
+        save_atomic(folder/"validation.json", history)
+        print(f"{args.model} epoch {epoch}/{args.epochs}: {values}", flush=True)
+    save_atomic(done, dict(protocol=protocol, epochs_completed=len(history), best=best, best_epochs=best_epochs))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--model", required=True, choices=MODELS)
+    parser.add_argument("--device", choices=("mps", "cuda"), default="mps")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--epochs", type=int, default=60)
+    args = parser.parse_args()
+    if args.epochs < 1:
+        parser.error("epochs must be positive")
+    folder = args.output / args.model
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder/".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(args, folder)
