@@ -18,3 +18,4 @@ checkpoints/
 *.pth
 *.ckpt
 *.safetensors
+.artifacts/
