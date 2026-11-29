@@ -1,0 +1,367 @@
+{
+  "yolo_tiny_half_width": {
+    "model": "YOLOv3-tiny (half-width, single-channel, independent PyTorch implementation)",
+    "source": "single-frame IR TD_bbox/yolo",
+    "backbone_width": 0.5,
+    "input_size": 160,
+    "grids": [
+      10,
+      5
+    ],
+    "anchor_wh_416px": [
+      [
+        10,
+        14
+      ],
+      [
+        23,
+        27
+      ],
+      [
+        37,
+        58
+      ],
+      [
+        81,
+        82
+      ],
+      [
+        135,
+        169
+      ],
+      [
+        344,
+        319
+      ]
+    ],
+    "training_positives_by_head_anchor": [
+      [
+        0,
+        919,
+        0
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "anchor_assignment": "single global best width-height IoU",
+    "ignore_iou": 0.5,
+    "nms_iou": 0.45,
+    "top_k": 12,
+    "parameters": 2172508,
+    "pretraining": false,
+    "seed": 20261129,
+    "epochs": 12,
+    "batch_size": 24,
+    "device": "cpu",
+    "threads": 3,
+    "torch": "2.15.0",
+    "optimizer": "AdamW lr=0.001 wd=0.001",
+    "train_seconds": 49.4,
+    "train_scenes": 863,
+    "train_targets": 919,
+    "train_loss_by_epoch": [
+      3.482025941581328,
+      2.7447292409655946,
+      2.5536806138614376,
+      2.3981146237803226,
+      2.3088148339184245,
+      2.2477111368853415,
+      2.190980623384478,
+      2.15937666517282,
+      2.1343707087970967,
+      2.1249061012047052,
+      2.1167205548645587,
+      2.099653170807751
+    ],
+    "val_scenes": 99,
+    "val_targets": 105,
+    "metrics": {
+      "n_scenes": 99,
+      "n_targets": 105,
+      "n_predictions": 1188,
+      "center_ap_3deg": 0.24506497333494007,
+      "center_froc": {
+        "0.25": 0.13333333333333333,
+        "0.5": 0.24761904761904763,
+        "1": 0.42857142857142855,
+        "2": 0.5523809523809524,
+        "4": 0.6666666666666666
+      },
+      "box_ap": {
+        "0.2": 0.24171080292381644,
+        "0.3": 0.16180386975817204,
+        "0.4": 0.10811801212782762,
+        "0.5": 0.042372381912703566
+      },
+      "operating_point": {
+        "score_threshold": 0.8391385674476624,
+        "tp": 45,
+        "fp": 96,
+        "fn": 60,
+        "recall": 0.42857142857142855,
+        "fpi": 0.9696969696969697,
+        "mean_km": 183.56160463998822,
+        "median_km": 178.45351803632758,
+        "p90_km": 288.55586649537827
+      }
+    },
+    "fixed_box_metrics": {
+      "n_scenes": 99,
+      "n_targets": 105,
+      "n_predictions": 1188,
+      "center_ap_3deg": 0.24506497333494007,
+      "center_froc": {
+        "0.25": 0.13333333333333333,
+        "0.5": 0.24761904761904763,
+        "1": 0.42857142857142855,
+        "2": 0.5523809523809524,
+        "4": 0.6666666666666666
+      },
+      "box_ap": {
+        "0.2": 0.25405762049855113,
+        "0.3": 0.1647303647674449,
+        "0.4": 0.10736665591269375,
+        "0.5": 0.041636924247809
+      },
+      "operating_point": {
+        "score_threshold": 0.8391385674476624,
+        "tp": 45,
+        "fp": 96,
+        "fn": 60,
+        "recall": 0.42857142857142855,
+        "fpi": 0.9696969696969697,
+        "mean_km": 183.56160463998822,
+        "median_km": 178.45351803632758,
+        "p90_km": 288.55586649537827
+      }
+    },
+    "native_size_median_degrees_all_candidates": [
+      4.932266436517239,
+      5.140640176832676
+    ]
+  },
+  "compact_detr": {
+    "model": "Compact DETR (local CNN/Transformer, Hungarian set prediction)",
+    "initialization": "scratch",
+    "input_size": 160,
+    "queries": 12,
+    "model_width": 48,
+    "attention_heads": 4,
+    "encoder_layers": 1,
+    "decoder_layers": 2,
+    "feature_grid": 10,
+    "top_k": 12,
+    "nms": false,
+    "seed": 20261129,
+    "epochs": 12,
+    "batch_size": 24,
+    "device": "cpu",
+    "threads": 3,
+    "torch": "2.15.0",
+    "scipy": "1.18.1",
+    "optimizer": "AdamW",
+    "lr": 0.0005,
+    "weight_decay": 0.0001,
+    "cost_weights_class_l1_giou": [
+      1,
+      5,
+      2
+    ],
+    "background_class_weight": 0.1,
+    "gradient_clip_norm": 1.0,
+    "parameters": 124562,
+    "train_seconds": 29.1,
+    "train_scenes": 863,
+    "train_targets": 919,
+    "train_loss_by_epoch": [
+      4.04694165111555,
+      3.140745001623832,
+      3.070564952952008,
+      2.9250441978870096,
+      2.8792509413815317,
+      2.8895142092213018,
+      2.8461124838987066,
+      2.82605669368598,
+      2.732458943149306,
+      2.7083128730778347,
+      2.71709748132204,
+      2.6222265471174433
+    ],
+    "val_scenes": 99,
+    "val_targets": 105,
+    "metrics": {
+      "n_scenes": 99,
+      "n_targets": 105,
+      "n_predictions": 1188,
+      "center_ap_3deg": 0.0204873667914164,
+      "center_froc": {
+        "0.25": 0.01904761904761905,
+        "0.5": 0.02857142857142857,
+        "1": 0.047619047619047616,
+        "2": 0.09523809523809523,
+        "4": 0.2
+      },
+      "box_ap": {
+        "0.2": 0.0204873667914164,
+        "0.3": 0.010162197126872153,
+        "0.4": 0.004322257878964633,
+        "0.5": 0.0014241864356913166
+      },
+      "operating_point": {
+        "score_threshold": 0.6018903851509094,
+        "tp": 5,
+        "fp": 94,
+        "fn": 100,
+        "recall": 0.047619047619047616,
+        "fpi": 0.9494949494949495,
+        "mean_km": 217.1940995139849,
+        "median_km": 213.4486860610787,
+        "p90_km": 287.63864785101805
+      }
+    },
+    "fixed_box_metrics": {
+      "n_scenes": 99,
+      "n_targets": 105,
+      "n_predictions": 1188,
+      "center_ap_3deg": 0.0204873667914164,
+      "center_froc": {
+        "0.25": 0.01904761904761905,
+        "0.5": 0.02857142857142857,
+        "1": 0.047619047619047616,
+        "2": 0.09523809523809523,
+        "4": 0.2
+      },
+      "box_ap": {
+        "0.2": 0.0204873667914164,
+        "0.3": 0.010162197126872153,
+        "0.4": 0.004910698421243396,
+        "0.5": 0.0014241864356913166
+      },
+      "operating_point": {
+        "score_threshold": 0.6018903851509094,
+        "tp": 5,
+        "fp": 94,
+        "fn": 100,
+        "recall": 0.047619047619047616,
+        "fpi": 0.9494949494949495,
+        "mean_km": 217.1940995139849,
+        "median_km": 213.4486860610787,
+        "p90_km": 287.63864785101805
+      }
+    },
+    "native_size_median_degrees_all_candidates": [
+      5.0355880707502365,
+      5.003834068775177
+    ]
+  },
+  "paired_against_cnn": {
+    "split": "val",
+    "storms": 19,
+    "clusters": 16,
+    "scenes": 99,
+    "targets": 105,
+    "seed": 20261129,
+    "resamples": 2000,
+    "valid_resamples": 2000,
+    "per_model_points": {
+      "cnn": {
+        "center_ap_3deg": 0.08252127841948932,
+        "center_recall_at_1_fpi": 0.20952380952380953,
+        "box_ap_0.5": 0.004197527064425055
+      },
+      "yolo": {
+        "center_ap_3deg": 0.24506497333494012,
+        "center_recall_at_1_fpi": 0.42857142857142855,
+        "box_ap_0.5": 0.042372381912703566
+      },
+      "detr": {
+        "center_ap_3deg": 0.0204873667914164,
+        "center_recall_at_1_fpi": 0.047619047619047616,
+        "box_ap_0.5": 0.0014241864356913166
+      }
+    },
+    "contrasts": {
+      "yolo_minus_cnn": {
+        "center_ap_3deg": {
+          "delta": 0.1625436949154508,
+          "ci95": [
+            0.07489894965342316,
+            0.2926683238070672
+          ]
+        },
+        "center_recall_at_1_fpi": {
+          "delta": 0.21904761904761902,
+          "ci95": [
+            0.07039808294209704,
+            0.3400470085470083
+          ]
+        },
+        "box_ap_0.5": {
+          "delta": 0.03817485484827851,
+          "ci95": [
+            0.012067799885046226,
+            0.0945952840329939
+          ]
+        }
+      },
+      "detr_minus_cnn": {
+        "center_ap_3deg": {
+          "delta": -0.062033911628072924,
+          "ci95": [
+            -0.1294814502266033,
+            -0.0188335710642896
+          ]
+        },
+        "center_recall_at_1_fpi": {
+          "delta": -0.1619047619047619,
+          "ci95": [
+            -0.291317539046011,
+            -0.041635101010101185
+          ]
+        },
+        "box_ap_0.5": {
+          "delta": -0.0027733406287337387,
+          "ci95": [
+            -0.012001096547002484,
+            0.0001049430660764634
+          ]
+        }
+      }
+    },
+    "candidate_coverage_counts": {
+      "cnn": {
+        "center_within_3deg": 50,
+        "box_iou_at_least_0.5": 10
+      },
+      "yolo": {
+        "center_within_3deg": 88,
+        "box_iou_at_least_0.5": 37
+      },
+      "detr": {
+        "center_within_3deg": 41,
+        "box_iou_at_least_0.5": 12
+      }
+    },
+    "truth_longitude_range_east_deg": [
+      112.10002,
+      168.5
+    ],
+    "top_scored_longitude_range_east_deg": {
+      "cnn": [
+        110.64073003828526,
+        175.96704840660095
+      ],
+      "yolo": [
+        111.07294568419456,
+        167.83817076683044
+      ],
+      "detr": [
+        113.88441430032253,
+        117.5222802311182
+      ]
+    }
+  }
+}
