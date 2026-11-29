@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import tempfile
 import time
 from pathlib import Path
 from zipfile import ZipFile
@@ -28,11 +29,39 @@ TV = {
     "ssd": models.detection.ssdlite320_mobilenet_v3_large,
 }
 MODELS = ("fcos", "yolo", "cnn", "retina", "unet", "corner", "faster", "ssd", "detr", "sparse")
+VARIANTS = {"yolo_3ir": "yolo", "fcos_transfer": "fcos"}
 SIZE = 640
 SEED = 20261129
 
 
-def load(archive, split):
+class TemporalIR:
+    """Keep full-precision historical frames on disk and assemble individual batches."""
+    def __init__(self, current, archive, names, directory):
+        self.current = current
+        with tempfile.TemporaryFile(dir=directory) as file:
+            self.history = np.memmap(file, mode="w+", dtype=np.float32,
+                                     shape=(len(names), 2, SIZE, SIZE))
+        for i, name in enumerate(names):
+            path = name.replace("/single_frame/ir/", "/Multiple_frames_6h/")[:-4] + ".npy"
+            cube = np.load(io.BytesIO(archive.read(path)), allow_pickle=False)
+            if cube.shape != (7, SIZE, SIZE) or cube.dtype != np.float32:
+                raise ValueError(f"Unexpected sequence format for {path}")
+            past = cube[1:3]
+            if not np.isfinite(past).all():
+                raise ValueError(f"Missing IR history for {path}")
+            self.history[i] = past
+        self.history.flush()
+
+    def __len__(self):
+        return len(self.current)
+
+    def __getitem__(self, ids):
+        indices = ids.numpy() if isinstance(ids, torch.Tensor) else ids
+        past = torch.from_numpy(self.history[indices]) * 255.
+        return torch.cat((self.current[ids].float(), past), dim=1)
+
+
+def load(archive, split, temporal_dir=None):
     expected = {"train": (863, 919), "val": (99, 105)}[split]
     prefix = f"datasets/single_frame/ir/{split}/images/"
     names = sorted(n for n in archive.namelist() if n.startswith(prefix) and n.endswith(".png"))
@@ -48,10 +77,39 @@ def load(archive, split):
                           for row in archive.read(label).decode().splitlines() if row.strip()]
     if (len(images), sum(map(len, labels.values()))) != expected:
         raise ValueError(f"Unexpected course split: {split}")
+    if temporal_dir is not None:
+        images = TemporalIR(images, archive, names, temporal_dir)
     return images, labels
 
 
-def build(name):
+def transfer_fcos(model, weights):
+    # Keep the target logit at the same initial value as the single-class control.
+    head = {"head.classification_head.cls_logits." + suffix for suffix in ("weight", "bias")}
+    if not head.issubset(weights):
+        raise ValueError("Unexpected source FCOS classifier")
+    result = model.load_state_dict({k: v for k, v in weights.items() if k not in head}, strict=False)
+    missing = {k for k in result.missing_keys if not k.endswith(".num_batches_tracked")}
+    if missing != head or result.unexpected_keys:
+        raise ValueError(f"Unexpected source FCOS weights: {result}")
+
+
+def build(name, initialize_transfer=True):
+    if name == "fcos_transfer":
+        model = build("fcos")
+        if initialize_transfer:
+            weights = models.detection.FCOS_ResNet50_FPN_Weights.COCO_V1
+            transfer_fcos(model, weights.get_state_dict(progress=True, check_hash=True))
+        return model
+    if name == "yolo_3ir":
+        model = build("yolo")
+        first = model.stem[0][0]
+        conv = torch.nn.Conv2d(3, first.out_channels, first.kernel_size,
+                               stride=first.stride, padding=first.padding, bias=False)
+        with torch.no_grad():
+            conv.weight.zero_()
+            conv.weight[:, :1].copy_(first.weight)
+        model.stem[0][0] = conv
+        return model
     if name in TV:
         options = dict(weights=None, weights_backbone=None, num_classes=1 if name in ("fcos", "retina") else 2)
         if name == "ssd":
@@ -133,6 +191,11 @@ def run(args, folder):
     protocol = dict(model=args.model, input=SIZE, device=device, seed=SEED,
                     effective_batch=24, microbatch=2, epochs=args.epochs, patience=12,
                     weights="random initialization", torch=str(torch.__version__))
+    if args.model == "fcos_transfer":
+        protocol["weights"] = "torchvision FCOS_ResNet50_FPN_Weights.COCO_V1 except TD logits"
+    if args.model == "yolo_3ir":
+        protocol["inputs"] = ["PNG T", "float32 IR T-1h", "float32 IR T-2h"]
+    family = VARIANTS.get(args.model, args.model)
     done = folder/"completed.json"
     if done.exists():
         if json.loads(done.read_text())["protocol"] != protocol:
@@ -140,13 +203,14 @@ def run(args, folder):
         print("Already complete", folder, flush=True)
         return
     torch.manual_seed(SEED)
+    state = folder/"latest.pt"
+    temporal_dir = folder if args.model == "yolo_3ir" else None
     with ZipFile(args.archive) as archive:
-        train, labels = load(archive, "train")
-        val, truth = load(archive, "val")
-    model = build(args.model).to(device)
+        train, labels = load(archive, "train", temporal_dir)
+        val, truth = load(archive, "val", temporal_dir)
+    model = build(args.model, initialize_transfer=not state.exists()).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=.0002, weight_decay=.0001)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=.5, patience=4)
-    state = folder/"latest.pt"
     history, best, best_epochs = [], {"center": -1., "box": -1.}, {"center": 0, "box": 0}
     if state.exists():
         checkpoint = torch.load(state, map_location="cpu", weights_only=True)
@@ -171,7 +235,7 @@ def run(args, folder):
             optimizer.zero_grad(set_to_none=True)
             # Distribute the final odd group without a singleton BatchNorm batch.
             for ids in torch.tensor_split(group, max(1, len(group)//2)):
-                loss = loss_for(args.model, model, train[ids].to(device), [labels[str(i)] for i in ids.tolist()])
+                loss = loss_for(family, model, train[ids].to(device), [labels[str(i)] for i in ids.tolist()])
                 (loss * (len(ids)/len(group))).backward()
                 scalar = loss.detach().item()
                 if not math.isfinite(scalar):
@@ -181,7 +245,7 @@ def run(args, folder):
             optimizer.step()
             if group_no % 10 == 0:
                 print(f"{args.model} epoch {epoch} step {group_no}/36", flush=True)
-        predictions = predict(args.model, model, val, device)
+        predictions = predict(family, model, val, device)
         metrics = evaluate_detections(truth, predictions)
         values = {"center": metrics["center_ap_3deg"], "box": metrics["box_ap"]["0.5"]}
         for task, score in values.items():
@@ -202,7 +266,7 @@ def run(args, folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--model", required=True, choices=MODELS)
+    parser.add_argument("--model", required=True, choices=(*MODELS, *VARIANTS))
     parser.add_argument("--device", choices=("mps", "cuda"), default="mps")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=60)
