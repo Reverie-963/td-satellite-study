@@ -42,9 +42,10 @@ def _iou(a, b):
     return overlap / (w * h + s * t - overlap)
 
 
-def _curve(ranked, level=None):
+def _curve(ranked, level=None, *, matched=None):
     """Independent greedy assignment at each criterion. Tied scores enter together."""
-    matched = set()
+    if matched is None:
+        matched = set()
     tp = fp = 0
     curve = [(None, 0, 0)]
     distances = []
@@ -109,6 +110,16 @@ def _rank_candidates(scenes, predictions):
             ranked.append((score, scene, angles, overlaps))
     ranked.sort(key=lambda row: -row[0])
     return ranked, n_targets
+
+
+def matched_targets_at_threshold(truth, predictions, threshold, box_iou=0.5):
+    """Return validation target identities using the same greedy matches as AP and FROC."""
+    ranked, _ = _rank_candidates(truth, predictions)
+    active = [row for row in ranked if row[0] >= threshold]
+    centers, boxes = set(), set()
+    _curve(active, matched=centers)
+    _curve(active, level=box_iou, matched=boxes)
+    return {"center": centers, "box": boxes}
 
 
 def candidate_coverage(truth, predictions):
