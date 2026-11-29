@@ -117,11 +117,14 @@ def loss_fn(outputs, targets, truth):
         negative = ~positive & (overlaps < IGNORE_IOU)
         pred_pos = raw[positive]
         tar_pos = target[positive]
-        offsets = F.binary_cross_entropy_with_logits(pred_pos[:, :2], tar_pos[:, :2], reduction="sum")
-        log_sizes = F.smooth_l1_loss(pred_pos[:, 2:4], tar_pos[:, 2:4], reduction="sum")
-        # One class: positives have objectness=1 and conditional class probability=1.
-        object_and_class = F.softplus(-pred_pos[:, 4:]).sum()
-        loss = loss + (2 * (offsets + log_sizes) + object_and_class) / positives
+        if pred_pos.size(0):
+            # MPS loss kernels flatten their operands. Column slices have row strides of 5 or 6.
+            offsets = F.binary_cross_entropy_with_logits(
+                pred_pos[:, :2].contiguous(), tar_pos[:, :2].contiguous(), reduction="sum")
+            log_sizes = F.smooth_l1_loss(
+                pred_pos[:, 2:4].contiguous(), tar_pos[:, 2:4].contiguous(), reduction="sum")
+            object_and_class = F.softplus(-pred_pos[:, 4:]).sum()
+            loss = loss + (2 * (offsets + log_sizes) + object_and_class) / positives
         background = background + F.softplus(raw[..., 4][negative]).sum()
         background_n = background_n + negative.sum()
     return loss + 5 * background / background_n.clamp_min(1)
