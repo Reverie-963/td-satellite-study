@@ -17,6 +17,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          gh auth setup-git
           gh repo clone "$GH_REPO" checkout -- --single-branch --branch handoff/yolo11l-04ddfb7 --depth 1
           test "$(git -C checkout rev-parse HEAD)" = "$GITHUB_SHA"
           python3 checkout/handoff/yolo11l/restore.py "$RUNNER_TEMP/yolo11l_transfer.zip"
