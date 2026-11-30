@@ -30,7 +30,7 @@ TV = {
     "ssd": models.detection.ssdlite320_mobilenet_v3_large,
 }
 MODELS = ("fcos", "yolo", "cnn", "retina", "unet", "corner", "faster", "ssd", "detr", "sparse")
-VARIANTS = {"yolo_3ir": "yolo", "fcos_transfer": "fcos",
+VARIANTS = {"yolo_3ir": "yolo", "detr_r50_transfer": "hf_detr", "fcos_transfer": "fcos",
             "faster_transfer": "faster", "yolo11l_transfer": "yolo11l", "retina_transfer": "retina"}
 TRANSFER = {
     "retina_transfer": (models.detection.RetinaNet_ResNet50_FPN_V2_Weights.COCO_V1,
@@ -72,7 +72,7 @@ class TemporalIR:
 
 
 def load(archive, split, temporal_dir=None):
-    expected = {"train": (863, 919), "val": (99, 105)}[split]
+    expected = {"train": (863, 919), "val": (99, 105), "test": (121, 124)}[split]
     prefix = f"datasets/single_frame/ir/{split}/images/"
     names = sorted(n for n in archive.namelist() if n.startswith(prefix) and n.endswith(".png"))
     images = torch.empty((len(names), 1, SIZE, SIZE), dtype=torch.uint8)
@@ -105,6 +105,20 @@ def transfer_detector(model, weights, layers):
 
 
 def build(name, initialize_transfer=True, weights_dir=None):
+    if name == "detr_r50_transfer":
+        from transformers import DetrConfig, DetrForObjectDetection
+        source = "facebook/detr-resnet-50"
+        config = DetrConfig.from_pretrained(source, revision="no_timm")
+        config.use_pretrained_backbone = False
+        if initialize_transfer:
+            model = DetrForObjectDetection.from_pretrained(source, config=config, revision=config._commit_hash or "no_timm")
+            head = model.class_labels_classifier
+            model.class_labels_classifier = torch.nn.Linear(head.in_features, 2)
+            model._init_weights(model.class_labels_classifier)
+            model.config.num_labels = 1
+            return model
+        config.num_labels = 1
+        return DetrForObjectDetection(config)
     if name == "yolo11l_transfer":
         from ultralytics import YOLO, __version__
         from ultralytics.cfg import get_cfg
@@ -157,8 +171,19 @@ def rgb(images):
     return list(images.float().div(255.).expand(-1, 3, -1, -1).unbind())
 
 
+def detr_pixels(images):
+    pixels = images.float() / 255.
+    mean = pixels.new_tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+    std = pixels.new_tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+    return (pixels - mean) / std
+
+
 def loss_for(name, model, images, labels):
     device = images.device
+    if name == "hf_detr":
+        targets = [{"boxes": torch.as_tensor(row, dtype=torch.float32, device=device).reshape(-1, 4),
+                    "class_labels": torch.zeros(len(row), device=device, dtype=torch.long)} for row in labels]
+        return model(pixel_values=detr_pixels(images), labels=targets).loss
     indexed = {str(i): row for i, row in enumerate(labels)}
     if name in TV:
         targets = []
@@ -190,6 +215,16 @@ def loss_for(name, model, images, labels):
 
 @torch.no_grad()
 def predict(name, model, images, device):
+    if name == "hf_detr":
+        model.eval()
+        preds = {}
+        for start in range(0, len(images), 2):
+            out = model(pixel_values=detr_pixels(images[start:start+2].to(device)))
+            scores = out.logits.softmax(-1)[..., 0]
+            for i, score in enumerate(scores):
+                keep = score.argsort(descending=True)[:12]
+                preds[str(start+i)] = torch.cat((score[keep, None], out.pred_boxes[i, keep]), dim=1).cpu().tolist()
+        return preds
     if name in ("corner", "unet"):
         return keypoints.predict(model, images, 2)
     if name == "yolo11l":
@@ -239,6 +274,8 @@ def run(args, folder):
                     weights="random initialization", torch=str(torch.__version__))
     if args.model == "fcos_transfer":
         protocol["weights"] = "torchvision FCOS_ResNet50_FPN_Weights.COCO_V1 except TD logits"
+    elif args.model == "detr_r50_transfer":
+        protocol["weights"] = "facebook/detr-resnet-50 no_timm COCO except TD logits"
     elif args.model == "yolo11l_transfer":
         protocol["weights"] = "Ultralytics YOLO11l COCO yolo11l.pt, single TD class"
     elif args.model in TRANSFER:

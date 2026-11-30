@@ -15,7 +15,11 @@ from zipfile import ZipFile
 from detection_metrics import center_errors_at_threshold, evaluate_detections, _percentile
 
 MODELS = ("fcos_transfer", "faster_transfer", "yolo11l_transfer")
-RUN_MODELS = (*MODELS, "retina_transfer")
+ROLE_MODELS = {
+    "legion": ("faster_transfer", "detr_r50_transfer", "yolo", "yolo_3ir"),
+    "teammate": ("unet", "corner", "ssd", "cnn"),
+}
+RUN_MODELS = (*MODELS, "retina_transfer", *ROLE_MODELS["legion"][1:], *ROLE_MODELS["teammate"])
 COURSE_INPUTS = "e2271d1dd1fe60c40398238e801c964b51831d981abf05a6d97459705db4c1e7"
 FILES = ("environment.json", "completed.json", "validation.json", "best-center.pt", "best-box.pt",
          "best-center-predictions.json", "best-box-predictions.json")
@@ -57,8 +61,14 @@ def check_run(done, history, model):
     protocol = done["protocol"]
     expected = dict(model=model, input=640, effective_batch=24, microbatch=2, epochs=60,
                     patience=12, seed=20261129)
-    if any(protocol.get(k) != v for k, v in expected.items()) or "COCO" not in protocol["weights"]:
+    if any(protocol.get(k) != v for k, v in expected.items()):
         raise ValueError(f"Incompatible training configuration for {model}")
+    weights = protocol.get("weights", "")
+    if (model.endswith("_transfer") and "COCO" not in weights) or (
+            not model.endswith("_transfer") and weights != "random initialization"):
+        raise ValueError(f"Unexpected initialization for {model}")
+    if model == "yolo_3ir" and protocol.get("inputs") != ["PNG T", "float32 IR T-1h", "float32 IR T-2h"]:
+        raise ValueError("Unexpected historical inputs")
     n = done["epochs_completed"]
     if not 24 <= n <= 60 or [r["epoch"] for r in history] != list(range(1, n+1)):
         raise ValueError(f"Incomplete training history for {model}")
@@ -140,6 +150,9 @@ def collect(args):
                                box_AP02=m["box_ap"]["0.2"], box_AP05=m["box_ap"]["0.5"])
                 else:
                     row.update(box_best_epoch=epoch, box_best_AP05=m["box_ap"]["0.5"])
+                    row.update({f"box_best_AP0{i}": m["box_ap"][str(i/10)] for i in (2, 3, 4)})
+            center_metrics = history[done["best_epochs"]["center"]-1]["metrics"]
+            row.update({f"recall_at_{budget}_FPI": rate for budget, rate in center_metrics["center_froc"].items()})
             rows.append(row)
     common = set.intersection(*(set(group) for group in errors.values()))
     for row in rows:
