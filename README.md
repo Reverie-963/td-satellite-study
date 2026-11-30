@@ -35,3 +35,5 @@ python docs/实验/ir_baseline.py "/本机路径/datasets.zip"
 [640×640 原图优选：单帧与三帧 YOLO、随机初始化与迁移学习 FCOS](docs/06_十模型原图重跑.md)
 
 [Task 1–3 三台 GPU 单帧基线、AI 启动指令与 Mac 汇总](docs/07_Task123三机基线.md)
+
+[Mac 检测验收与 Task 4 升级预测基线结果](docs/08_Mac检测验收与升级预测基线.md)
