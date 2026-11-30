@@ -39,3 +39,5 @@ python docs/实验/ir_baseline.py "/本机路径/datasets.zip"
 [Mac 检测验收与 Task 4 升级预测基线结果](docs/08_Mac检测验收与升级预测基线.md)
 
 [Task 1–3 原图 FCOS 配对验证与漏检分析](docs/09_Task123原图FCOS配对验证.md)
+
+[Task 1–3 YOLO11l 验证指标、完整结果包与 Mac 对接](docs/10_Task123_YOLO11l基线.md)
