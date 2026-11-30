@@ -33,3 +33,5 @@ python docs/实验/ir_baseline.py "/本机路径/datasets.zip"
 单帧 CNN 另需 PyTorch，可在同一环境运行 `python -m pip install torch`。训练与验证命令、各数据分支的样本数和指标见[首轮实验记录](docs/03_任务1与3_首轮基线.md)。
 
 [640×640 原图优选：单帧与三帧 YOLO、随机初始化与迁移学习 FCOS](docs/06_十模型原图重跑.md)
+
+[Task 1–3 三台 GPU 单帧基线、AI 启动指令与 Mac 汇总](docs/07_Task123三机基线.md)

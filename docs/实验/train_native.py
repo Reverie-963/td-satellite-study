@@ -1,10 +1,10 @@
 """Train one course detector with native 640px IR, checkpoint and validate each epoch."""
 import argparse
-import fcntl
 import io
 import json
 import math
 import os
+import platform
 import tempfile
 import time
 from pathlib import Path
@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import numpy as np
 from PIL import Image
 import torch
+import torchvision
 from torchvision import models, ops
 
 import compare_keypoints as keypoints
@@ -29,7 +30,14 @@ TV = {
     "ssd": models.detection.ssdlite320_mobilenet_v3_large,
 }
 MODELS = ("fcos", "yolo", "cnn", "retina", "unet", "corner", "faster", "ssd", "detr", "sparse")
-VARIANTS = {"yolo_3ir": "yolo", "fcos_transfer": "fcos"}
+VARIANTS = {"yolo_3ir": "yolo", "fcos_transfer": "fcos",
+            "faster_transfer": "faster", "yolo11l_transfer": "yolo11l"}
+TRANSFER = {
+    "fcos_transfer": (models.detection.FCOS_ResNet50_FPN_Weights.COCO_V1,
+                      ("head.classification_head.cls_logits",)),
+    "faster_transfer": (models.detection.FasterRCNN_ResNet50_FPN_V2_Weights.COCO_V1,
+                        ("roi_heads.box_predictor.cls_score", "roi_heads.box_predictor.bbox_pred")),
+}
 SIZE = 640
 SEED = 20261129
 
@@ -82,23 +90,37 @@ def load(archive, split, temporal_dir=None):
     return images, labels
 
 
-def transfer_fcos(model, weights):
-    # Keep the target logit at the same initial value as the single-class control.
-    head = {"head.classification_head.cls_logits." + suffix for suffix in ("weight", "bias")}
+def transfer_detector(model, weights, layers):
+    head = {layer + "." + suffix for layer in layers for suffix in ("weight", "bias")}
     if not head.issubset(weights):
-        raise ValueError("Unexpected source FCOS classifier")
-    result = model.load_state_dict({k: v for k, v in weights.items() if k not in head}, strict=False)
+        raise ValueError("Unexpected source predictor")
+    for key in head:
+        del weights[key]
+    result = model.load_state_dict(weights, strict=False)
     missing = {k for k in result.missing_keys if not k.endswith(".num_batches_tracked")}
     if missing != head or result.unexpected_keys:
-        raise ValueError(f"Unexpected source FCOS weights: {result}")
+        raise ValueError(f"Unexpected source detector weights: {result}")
 
 
-def build(name, initialize_transfer=True):
-    if name == "fcos_transfer":
-        model = build("fcos")
+def build(name, initialize_transfer=True, weights_dir=None):
+    if name == "yolo11l_transfer":
+        from ultralytics import YOLO, __version__
+        from ultralytics.cfg import get_cfg
+        from ultralytics.nn.tasks import DetectionModel
+        if __version__ != "8.3.200":
+            raise ValueError("Install ultralytics==8.3.200 for this protocol")
+        model = DetectionModel("yolo11l.yaml", nc=1, verbose=False)
         if initialize_transfer:
-            weights = models.detection.FCOS_ResNet50_FPN_Weights.COCO_V1
-            transfer_fcos(model, weights.get_state_dict(progress=True, check_hash=True))
+            weights_dir.mkdir(parents=True, exist_ok=True)
+            source = YOLO(str(weights_dir/"yolo11l.pt")).model
+            model.load(source)
+        model.args = get_cfg()
+        return model
+    if name in TRANSFER:
+        model = build(VARIANTS[name])
+        if initialize_transfer:
+            weights, layers = TRANSFER[name]
+            transfer_detector(model, weights.get_state_dict(progress=True, check_hash=True), layers)
         return model
     if name == "yolo_3ir":
         model = build("yolo")
@@ -143,6 +165,13 @@ def loss_for(name, model, images, labels):
             targets.append({"boxes": ops.box_convert(b, "cxcywh", "xyxy") * SIZE,
                             "labels": torch.full((len(b),), int(name not in ("fcos", "retina")), device=device, dtype=torch.long)})
         return sum(model(rgb(images), targets).values())
+    if name == "yolo11l":
+        rows = [[i, 0, *box] for i, row in enumerate(labels) for box in row]
+        target = torch.tensor(rows, dtype=torch.float32, device=device).reshape(-1, 6)
+        batch = dict(img=images.float().div(255).expand(-1, 3, -1, -1).contiguous(),
+                     batch_idx=target[:, 0], cls=target[:, 1:2], bboxes=target[:, 2:])
+        losses, _ = model.loss(batch)
+        return losses.sum() / len(images)
     out = model(images)
     if name == "cnn":
         return cnn.training_loss(out, *(t.to(device) for t in cnn.make_targets(indexed, grid=SIZE//8)))
@@ -161,6 +190,21 @@ def loss_for(name, model, images, labels):
 def predict(name, model, images, device):
     if name in ("corner", "unet"):
         return keypoints.predict(model, images, 2)
+    if name == "yolo11l":
+        model.eval()
+        predictions = {}
+        for start in range(0, len(images), 2):
+            x = images[start:start+2].to(device).float().div(255).expand(-1, 3, -1, -1).contiguous()
+            decoded, _ = model(x)
+            for i, row in enumerate(decoded.transpose(1, 2)):
+                boxes = ops.box_convert(row[:, :4], "cxcywh", "xyxy").clamp(0, SIZE)
+                scores = row[:, 4].contiguous()
+                valid = (boxes[:, 2:] > boxes[:, :2]).all(dim=1)
+                boxes, scores = boxes[valid].contiguous(), scores[valid]
+                keep = ops.nms(boxes, scores, 0.45)[:12]
+                coords = ops.box_convert(boxes[keep] / SIZE, "xyxy", "cxcywh")
+                predictions[str(start+i)] = torch.cat((scores[keep, None], coords), dim=1).cpu().tolist()
+        return predictions
     if name not in TV:
         return {"cnn": cnn, "detr": detr, "sparse": sparse, "yolo": yolo}[name].predict(model, images, 2, device)
     model.eval()
@@ -180,7 +224,7 @@ def save_atomic(path, value):
     if path.suffix == ".pt":
         torch.save(value, tmp)
     else:
-        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     tmp.replace(path)
 
 
@@ -193,6 +237,10 @@ def run(args, folder):
                     weights="random initialization", torch=str(torch.__version__))
     if args.model == "fcos_transfer":
         protocol["weights"] = "torchvision FCOS_ResNet50_FPN_Weights.COCO_V1 except TD logits"
+    elif args.model == "yolo11l_transfer":
+        protocol["weights"] = "Ultralytics YOLO11l COCO yolo11l.pt, single TD class"
+    elif args.model in TRANSFER:
+        protocol["weights"] = f"torchvision {TRANSFER[args.model][0]} except TD predictor"
     if args.model == "yolo_3ir":
         protocol["inputs"] = ["PNG T", "float32 IR T-1h", "float32 IR T-2h"]
     family = VARIANTS.get(args.model, args.model)
@@ -202,13 +250,20 @@ def run(args, folder):
             raise ValueError("Output contains a different protocol.")
         print("Already complete", folder, flush=True)
         return
+    if device == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+    hardware = (torch.cuda.get_device_name() if device == "cuda" else
+                (getattr(torch.backends.mps, "get_name", lambda: "Apple GPU (MPS)")()))
+    save_atomic(folder/"environment.json", dict(system=platform.platform(), python=platform.python_version(),
+                gpu=hardware, device=device, torch=str(torch.__version__), torchvision=str(torchvision.__version__)))
     torch.manual_seed(SEED)
     state = folder/"latest.pt"
     temporal_dir = folder if args.model == "yolo_3ir" else None
     with ZipFile(args.archive) as archive:
         train, labels = load(archive, "train", temporal_dir)
         val, truth = load(archive, "val", temporal_dir)
-    model = build(args.model, initialize_transfer=not state.exists()).to(device)
+    model = build(args.model, initialize_transfer=not state.exists(), weights_dir=folder.parent/"weights").to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=.0002, weight_decay=.0001)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=.5, patience=4)
     history, best, best_epochs = [], {"center": -1., "box": -1.}, {"center": 0, "box": 0}
@@ -276,5 +331,11 @@ if __name__ == "__main__":
     folder = args.output / args.model
     folder.mkdir(parents=True, exist_ok=True)
     with (folder/".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run(args, folder)

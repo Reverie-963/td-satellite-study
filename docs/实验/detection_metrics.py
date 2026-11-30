@@ -42,7 +42,7 @@ def _iou(a, b):
     return overlap / (w * h + s * t - overlap)
 
 
-def _curve(ranked, level=None, *, matched=None):
+def _curve(ranked, level=None, *, matched=None, location_errors=None):
     """Independent greedy assignment at each criterion. Tied scores enter together."""
     if matched is None:
         matched = set()
@@ -61,6 +61,8 @@ def _curve(ranked, level=None, *, matched=None):
                     tp += 1
                     if level is None:
                         distances.append(EARTH_RADIUS_KM * radians(quality))
+                        if location_errors is not None:
+                            location_errors[scene, target] = distances[-1]
                     break
                 # Candidates are sorted from best to worst.
                 fp += 1
@@ -120,6 +122,14 @@ def matched_targets_at_threshold(truth, predictions, threshold, box_iou=0.5):
     _curve(active, matched=centers)
     _curve(active, level=box_iou, matched=boxes)
     return {"center": centers, "box": boxes}
+
+
+def center_errors_at_threshold(truth, predictions, threshold):
+    ranked, _ = _rank_candidates(truth, predictions)
+    errors = {}
+    if threshold is not None:
+        _curve([row for row in ranked if row[0] >= threshold], location_errors=errors)
+    return errors
 
 
 def candidate_coverage(truth, predictions):
