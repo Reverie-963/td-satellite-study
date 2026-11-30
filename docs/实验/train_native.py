@@ -31,8 +31,10 @@ TV = {
 }
 MODELS = ("fcos", "yolo", "cnn", "retina", "unet", "corner", "faster", "ssd", "detr", "sparse")
 VARIANTS = {"yolo_3ir": "yolo", "fcos_transfer": "fcos",
-            "faster_transfer": "faster", "yolo11l_transfer": "yolo11l"}
+            "faster_transfer": "faster", "yolo11l_transfer": "yolo11l", "retina_transfer": "retina"}
 TRANSFER = {
+    "retina_transfer": (models.detection.RetinaNet_ResNet50_FPN_V2_Weights.COCO_V1,
+                        ("head.classification_head.cls_logits",)),
     "fcos_transfer": (models.detection.FCOS_ResNet50_FPN_Weights.COCO_V1,
                       ("head.classification_head.cls_logits",)),
     "faster_transfer": (models.detection.FasterRCNN_ResNet50_FPN_V2_Weights.COCO_V1,

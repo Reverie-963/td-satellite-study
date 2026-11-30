@@ -15,6 +15,7 @@ from zipfile import ZipFile
 from detection_metrics import center_errors_at_threshold, evaluate_detections, _percentile
 
 MODELS = ("fcos_transfer", "faster_transfer", "yolo11l_transfer")
+RUN_MODELS = (*MODELS, "retina_transfer")
 COURSE_INPUTS = "e2271d1dd1fe60c40398238e801c964b51831d981abf05a6d97459705db4c1e7"
 FILES = ("environment.json", "completed.json", "validation.json", "best-center.pt", "best-box.pt",
          "best-center-predictions.json", "best-box-predictions.json")
@@ -68,8 +69,8 @@ def check_run(done, history, model):
 def pack(args):
     folder = args.folder.resolve()
     model = folder.name
-    if model not in MODELS:
-        raise ValueError(f"Expected one of {MODELS}")
+    if model not in RUN_MODELS:
+        raise ValueError(f"Expected one of {RUN_MODELS}")
     done = json.loads((folder/"completed.json").read_bytes())
     check_run(done, json.loads((folder/"validation.json").read_bytes()), model)
     fingerprint, _ = fingerprint_and_truth(args.archive)
@@ -103,7 +104,10 @@ def metrics_match(a, b):
 def collect(args):
     fingerprint, truth = fingerprint_and_truth(args.archive)
     rows, errors = [], {}
-    for model in MODELS:
+    selected = getattr(args, "models", MODELS)
+    if len(set(selected)) != len(selected):
+        raise ValueError("A model may only appear once in a comparison")
+    for model in selected:
         with ZipFile(args.inbox/f"{model}.zip") as bundle:
             manifest = json.loads(bundle.read("manifest.json"))
             if manifest["model"] != model or manifest["inputs"] != fingerprint:
@@ -179,8 +183,10 @@ if __name__ == "__main__":
         p = commands.add_parser(name)
         for flag in ("archive", key, "out"):
             p.add_argument("--" + flag, type=Path, required=True)
+        if name == "collect":
+            p.add_argument("--models", nargs="+", choices=RUN_MODELS, default=MODELS)
     t = commands.add_parser("train")
-    t.add_argument("--model", choices=MODELS, required=True)
+    t.add_argument("--model", choices=RUN_MODELS, required=True)
     t.add_argument("--device", choices=("mps", "cuda"), required=True)
     for key in ("archive", "runs", "out"):
         t.add_argument("--"+key, type=Path, required=True)
