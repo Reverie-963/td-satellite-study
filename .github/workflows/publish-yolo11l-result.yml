@@ -1,0 +1,30 @@
+name: Publish verified YOLO11l baseline
+on:
+  push:
+    branches: ['handoff/yolo11l-04ddfb7']
+    paths: ['handoff/yolo11l/restore.py']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the result bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh repo clone "$GH_REPO" checkout -- --single-branch --branch handoff/yolo11l-04ddfb7 --depth 1
+          test "$(git -C checkout rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 checkout/handoff/yolo11l/restore.py "$RUNNER_TEMP/yolo11l_transfer.zip"
+      - name: Attach ZIP to the training source release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create task123-yolo11l-04ddfb7 "$RUNNER_TEMP/yolo11l_transfer.zip" \
+            --target 04ddfb7409f836c1f13518450e51204ba7f3d838 \
+            --title 'Task 1–3 · YOLO11l 单帧迁移基线' \
+            --notes 'RTX 4070 Laptop GPU，24 轮。SHA-256: b1f9efde2cf3a67c23090c634cb87e88075e686bc55c5bbba19037649368923c'
