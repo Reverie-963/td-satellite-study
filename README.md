@@ -37,3 +37,5 @@ python docs/实验/ir_baseline.py "/本机路径/datasets.zip"
 [Task 1–3 三台 GPU 单帧基线、AI 启动指令与 Mac 汇总](docs/07_Task123三机基线.md)
 
 [Mac 检测验收与 Task 4 升级预测基线结果](docs/08_Mac检测验收与升级预测基线.md)
+
+[Task 1–3 原图 FCOS 配对验证与漏检分析](docs/09_Task123原图FCOS配对验证.md)
