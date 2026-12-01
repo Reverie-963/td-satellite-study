@@ -1,6 +1,6 @@
 # 随机信号分析 · 热带低压检测与预测
 
-**当前 Task 1–3 入口**　[双机训练与最终测试](docs/12_Task123双机收尾.md) · [三模型验证结果](docs/11_Task123原图三模型验证.md) · [拯救者 #7](https://github.com/Reverie-963/td-satellite-study/issues/7) · [队友 #8](https://github.com/Reverie-963/td-satellite-study/issues/8)
+**当前 Task 1–3 入口**　[队友 RTX 4060 接管与最终测试](docs/12_Task123双机收尾.md) · [三模型验证结果](docs/11_Task123原图三模型验证.md) · [队友总交付 #7](https://github.com/Reverie-963/td-satellite-study/issues/7) · [四包验收 #8](https://github.com/Reverie-963/td-satellite-study/issues/8)
 
 利用西北太平洋卫星红外资料，检测热带低压、估计当前中心，并预测未来 6 小时的位置和未来 24 小时内升级的概率。科学主线是弱结构 TD 的定心与逐风暴首次升级提示：云系是否逐渐围绕中心组织起来，能否帮助在正确窗口内给出提示？6 小时位置预测检验云系历史是否比运动惯性多提供信息。联合分析考察定位误差如何影响升级判断。
 
